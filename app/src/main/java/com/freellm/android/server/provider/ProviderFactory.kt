@@ -1,6 +1,7 @@
 package com.freellm.android.server.provider
 
 import com.freellm.android.data.db.ProviderEntity
+import com.freellm.android.data.db.ProviderType
 import io.ktor.client.*
 import io.ktor.client.engine.okhttp.*
 import io.ktor.client.plugins.contentnegotiation.*
