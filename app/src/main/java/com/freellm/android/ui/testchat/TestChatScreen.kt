@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freellm.android.R
@@ -81,9 +82,16 @@ fun TestChatScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box {
-                OutlinedButton(onClick = { showModelMenu = true }) {
-                    Text("Model: $selectedModel")
+            Box(modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = { showModelMenu = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Model: $selectedModel",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 DropdownMenu(
                     expanded = showModelMenu,
@@ -100,7 +108,6 @@ fun TestChatScreen(
                     }
                 }
             }
-            Spacer(modifier = Modifier.weight(1f))
             Text(stringResource(R.string.streaming), style = MaterialTheme.typography.bodySmall)
             Switch(checked = streaming, onCheckedChange = { streaming = it })
             IconButton(onClick = { viewModel.clearChat() }) {

@@ -64,8 +64,9 @@ class Router(
     }
 
     fun getProvidersForModel(model: String): List<LLMProvider> {
+        val isAuto = model.isBlank() || model.equals("auto", ignoreCase = true) || model.startsWith("auto:", ignoreCase = true)
         return providers.filter { provider ->
-            provider.isEnabled && (provider.models.isEmpty() || provider.models.contains(model) || provider.models.contains("*"))
+            provider.isEnabled && (isAuto || provider.models.isEmpty() || provider.models.contains(model) || provider.models.contains("*"))
         }.sortedByDescending { it.priority }
     }
 
