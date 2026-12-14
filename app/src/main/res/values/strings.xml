@@ -1,0 +1,77 @@
+<resources>
+    <string name="app_name">FreeLLM Android</string>
+    <string name="app_short_name">FreeLLM</string>
+    
+    <!-- Dashboard -->
+    <string name="dashboard_title">Dashboard</string>
+    <string name="server_status_running">Serwer działa</string>
+    <string name="server_status_stopped">Serwer zatrzymany</string>
+    <string name="server_status_starting">Uruchamianie…</string>
+    <string name="server_status_stopping">Zatrzymywanie…</string>
+    <string name="start_server">Start serwera</string>
+    <string name="stop_server">Stop serwera</string>
+    <string name="local_endpoint">Lokalny endpoint</string>
+    <string name="copy_to_clipboard">Kopiuj do schowka</string>
+    <string name="copied_to_clipboard">Skopiowano do schowka</string>
+    <string name="active_providers">Aktywni dostawcy</string>
+    <string name="request_count">Liczba zapytań</string>
+    <string name="uptime">Czas działania</string>
+    
+    <!-- Settings -->
+    <string name="settings_title">Ustawienia</string>
+    <string name="server_port">Port serwera</string>
+    <string name="server_port_hint">np. 8080</string>
+    <string name="api_key">Klucz API (opcjonalny)</string>
+    <string name="api_key_hint">Wpisz klucz do autoryzacji lokalnych zapytań</string>
+    <string name="providers_config">Konfiguracja dostawców</string>
+    <string name="add_provider">Dodaj dostawcę</string>
+    <string name="provider_name">Nazwa dostawcy</string>
+    <string name="provider_api_key">Klucz API dostawcy</string>
+    <string name="provider_base_url">Base URL (opcjonalny)</string>
+    <string name="provider_models">Modele (oddzielone przecinkami)</string>
+    <string name="save">Zapisz</string>
+    <string name="cancel">Anuluj</string>
+    <string name="delete">Usuń</string>
+    <string name="edit">Edytuj</string>
+    
+    <!-- Logs -->
+    <string name="logs_title">Logi na żywo</string>
+    <string name="clear_logs">Wyczyść logi</string>
+    <string name="log_level_all">Wszystkie</string>
+    <string name="log_level_info">Info</string>
+    <string name="log_level_warning">Ostrzeżenia</string>
+    <string name="log_level_error">Błędy</string>
+    <string name="auto_scroll">Auto-scroll</string>
+    
+    <!-- Test Chat -->
+    <string name="test_chat_title">Test Chat</string>
+    <string name="message_hint">Wpisz wiadomość…</string>
+    <string name="send">Wyślij</string>
+    <string name="streaming">Streaming</string>
+    <string name="model_selection">Wybierz model</string>
+    <string name="temperature">Temperatura</string>
+    <string name="max_tokens">Max tokeny</string>
+    <string name="clear_chat">Wyczyść czat</string>
+    <string name="test_connection">Test połączenia</string>
+    
+    <!-- Providers -->
+    <string name="provider_openai">OpenAI / OpenAI-compatible</string>
+    <string name="provider_google">Google Gemini</string>
+    <string name="provider_anthropic">Anthropic Claude</string>
+    <string name="provider_custom">Własny (OpenAI-compatible)</string>
+    
+    <!-- Common -->
+    <string name="loading">Ładowanie…</string>
+    <string name="error">Błąd</string>
+    <string name="success">Sukces</string>
+    <string name="confirm">Potwierdź</string>
+    <string name="close">Zamknij</string>
+    <string name="retry">Spróbuj ponownie</string>
+    
+    <!-- Notifications -->
+    <string name="notification_channel_id">freellm_proxy_channel</string>
+    <string name="notification_channel_name">FreeLLM Proxy Server</string>
+    <string name="notification_title">FreeLLM Proxy działa</string>
+    <string name="notification_text">Lokalny serwer proxy na porcie %1$d. Dotknij, by otworzyć aplikację.</string>
+    <string name="notification_stop">Zatrzymaj</string>
+</resources>

@@ -1,0 +1,66 @@
+# Gradle
+.gradle/
+build/
+*/build/
+*/build.gradle
+!*/build.gradle.kts
+!*/settings.gradle.kts
+!*/gradle.properties
+
+# Local configuration
+local.properties
+*.keystore
+!debug.keystore
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Android
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.jar
+*.aar
+*.so
+*.o
+*.lib
+*.pyc
+*.pyo
+*.pyd
+*.cache
+*.log
+
+# Generated
+generated/
+out/
+release/
+
+# Kotlin
+*.kt.metadata
+
+# Room
+schemas/
+
+# Hilt
+kapt3/
+kaptKotlin/
+
+# Compose
+compose-build/
+
+# Test reports
+test-results/
+coverage/
+
+# Gradle wrapper
+gradle/wrapper/gradle-wrapper.jar
