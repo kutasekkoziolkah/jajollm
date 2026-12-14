@@ -1,13 +1,26 @@
 package com.freellm.android.server.provider
 
-import com.freellm.android.data.model.*
-import io.ktor.client.*
-import io.ktor.client.plugins.contentnegotiation.*
-import io.ktor.client.plugins.logging.*
-import io.ktor.http.*
-import io.ktor.serialization.kotlinx.json.*
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.decodeFromString
+import com.freellm.android.data.model.ChatCompletionChunk
+import com.freellm.android.data.model.ChatCompletionRequest
+import com.freellm.android.data.model.ChatCompletionResponse
+import com.freellm.android.data.model.ChatMessage
+import com.freellm.android.data.model.Choice
+import com.freellm.android.data.model.ChunkChoice
+import com.freellm.android.data.model.Delta
+import com.freellm.android.data.model.Model
+import com.freellm.android.data.model.Usage
+import io.ktor.client.HttpClient
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 class GoogleProvider(
     config: ProviderConfig,
@@ -16,217 +29,135 @@ class GoogleProvider(
 
     override fun getDefaultBaseUrl(): String = "https://generativelanguage.googleapis.com/v1beta"
 
-    override fun buildChatUrl(): String {
-        val model = config.models.firstOrNull() ?: "gemini-pro"
-        return "$baseUrl/models/$model:generateContent?key=$apiKey"
+    private fun resolveModel(requested: String): String {
+        return if (requested == "auto" || requested.isBlank()) {
+            config.models.firstOrNull() ?: "gemini-2.0-flash"
+        } else {
+            requested
+        }
+    }
+
+    override fun buildChatUrl(model: String, stream: Boolean): String {
+        val target = resolveModel(model)
+        val action = if (stream) "streamGenerateContent?alt=sse&key=$apiKey" else "generateContent?key=$apiKey"
+        return "$baseUrl/models/$target:$action"
     }
 
     override fun buildModelsUrl(): String = "$baseUrl/models?key=$apiKey"
 
-    override fun buildHeaders(): Map<String, String> {
-        return mapOf(
-            "Content-Type" to "application/json"
-        )
-    }
+    override fun buildHeaders(): Map<String, String> = emptyMap()
 
-    override fun transformRequest(request: ChatCompletionRequest): Map<String, Any> {
-        val contents = mutableListOf<Map<String, Any>>()
-        var systemInstruction: Map<String, Any>? = null
-
-        for (message in request.messages) {
-            when (message.role) {
-                "system" -> {
-                    systemInstruction = mapOf(
-                        "parts" to listOf(mapOf("text" to contentToString(message.content)))
-                    )
-                }
-                "user", "assistant" -> {
+    override fun transformRequestJson(request: ChatCompletionRequest): String {
+        var systemText: String? = null
+        val contents = buildJsonArray {
+            for (message in request.messages) {
+                val text = message.contentAsText()
+                if (message.role == "system" || message.role == "developer") {
+                    systemText = listOfNotNull(systemText, text).joinToString("\n")
+                } else if (message.role == "user" || message.role == "assistant") {
                     val role = if (message.role == "assistant") "model" else "user"
-                    val parts = mutableListOf<Map<String, Any>>()
-                    val content = message.content
-                    if (content is String) {
-                        parts.add(mapOf("text" to content))
-                    } else if (content is List<*>) {
-                        for (block in content) {
-                            if (block is ContentBlock) {
-                                when (block.type) {
-                                    "text" -> parts.add(mapOf("text" to block.text))
-                                    "image_url" -> block.image_url?.let { parts.add(mapOf("inline_data" to mapOf("mime_type" to "image/jpeg", "data" to it.url))) }
-                                }
-                            }
-                        }
-                    }
-                    if (parts.isNotEmpty()) {
-                        contents.add(mapOf("role" to role, "parts" to parts))
-                    }
-                }
-                "tool" -> {
-                    // Tool results - add as user message with function response
-                    contents.add(mapOf(
-                        "role" to "user",
-                        "parts" to listOf(mapOf(
-                            "function_response" to mapOf(
-                                "name" to message.name,
-                                "response" to mapOf("content" to contentToString(message.content))
-                            )
-                        ))
-                    ))
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", text) })
+                        })
+                    })
                 }
             }
         }
 
-        val generationConfig = mutableMapOf<String, Any>()
-        request.temperature?.let { generationConfig["temperature"] = it }
-        request.top_p?.let { generationConfig["top_p"] = it }
-        request.max_tokens?.let { generationConfig["max_output_tokens"] = it }
-        request.stop?.let {
-            val stops = when (it) {
-                is String -> listOf(it)
-                is List<*> -> it.map { it.toString() }
-                else -> emptyList()
+        val body = buildJsonObject {
+            put("contents", contents)
+            systemText?.let { sys ->
+                put("system_instruction", buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject { put("text", sys) })
+                    })
+                })
             }
-            if (stops.isNotEmpty()) generationConfig["stop_sequences"] = stops
+            put("generationConfig", buildJsonObject {
+                request.temperature?.let { put("temperature", it) }
+                request.top_p?.let { put("topP", it) }
+                request.max_tokens?.let { put("maxOutputTokens", it) }
+            })
         }
-
-        val tools = request.tools?.map { tool ->
-            mapOf(
-                "function_declarations" to listOf(mapOf(
-                    "name" to tool.function.name,
-                    "description" to tool.function.description,
-                    "parameters" to tool.function.parameters
-                ))
-            )
-        }
-
-        val toolConfig = request.tool_choice?.let {
-            when (it) {
-                is String -> when (it) {
-                    "none" -> mapOf("mode" to "NONE")
-                    "auto" -> mapOf("mode" to "AUTO")
-                    "required" -> mapOf("mode" to "ANY")
-                    else -> null
-                }
-                is ToolChoice -> it.function?.let { mapOf("mode" to "ANY", "allowed_function_names" to listOf(it.name)) }
-                else -> null
-            }
-        }
-
-        val requestBody = mutableMapOf<String, Any>(
-            "contents" to contents,
-            "generation_config" to generationConfig
-        )
-        systemInstruction?.let { requestBody["system_instruction"] = it }
-        tools?.ifNotNull { requestBody["tools"] = it }
-        toolConfig?.let { requestBody["tool_config"] = it }
-
-        return requestBody
+        return body.toString()
     }
 
-    override fun parseResponse(response: Any): ChatCompletionResponse {
-        val jsonString = when (response) {
-            is String -> response
-            else -> json.encodeToString(response)
-        }
+    override fun parseResponse(responseBody: String, model: String): ChatCompletionResponse {
+        val parsed = json.parseToJsonElement(responseBody).jsonObject
+        val candidates = parsed["candidates"]?.jsonArray ?: JsonArray(emptyList())
+        val usageMeta = parsed["usageMetadata"]?.jsonObject
 
-        val parsed = json.decodeFromString<Map<String, Any>>(jsonString)
-        val candidates = parsed["candidates"] as? List<*> ?: emptyList()
-        val usage = parsed["usageMetadata"] as? Map<String, Any>
-
-        val choices = candidates.mapIndexed { index, candidate ->
-            val candidateMap = candidate as Map<String, Any>
-            val content = candidateMap["content"] as? Map<String, Any>
-            val parts = content?.get("parts") as? List<*> ?: emptyList()
-            val text = parts.mapNotNull { (it as Map<String, Any>)["text"] as? String }.joinToString("\n")
-            val finishReason = candidateMap["finishReason"] as? String
-
+        val choices = candidates.mapIndexed { index, el ->
+            val cand = el.jsonObject
+            val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray ?: JsonArray(emptyList())
+            val text = parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.joinToString("")
+            val finishReason = cand["finishReason"]?.jsonPrimitive?.contentOrNull?.lowercase()
             Choice(
                 index = index,
-                message = ChatMessage(
-                    role = "assistant",
-                    content = text
-                ),
-                finish_reason = finishReason?.lowercase()
+                message = ChatMessage.text("assistant", text),
+                finish_reason = finishReason
             )
         }
 
-        val usageObj = usage?.let {
+        val usage = usageMeta?.let {
             Usage(
-                prompt_tokens = (it["promptTokenCount"] as? Int) ?: 0,
-                completion_tokens = (it["candidatesTokenCount"] as? Int) ?: 0,
-                total_tokens = (it["totalTokenCount"] as? Int) ?: 0
+                prompt_tokens = it["promptTokenCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                completion_tokens = it["candidatesTokenCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                total_tokens = it["totalTokenCount"]?.jsonPrimitive?.intOrNull ?: 0
             )
         }
 
         return ChatCompletionResponse(
             id = generateId(),
-            model = config.models.firstOrNull() ?: "gemini-pro",
+            model = resolveModel(model),
             choices = choices,
-            usage = usageObj
+            usage = usage
         )
     }
 
-    override fun parseStreamLine(line: String): ChatCompletionChunk? {
-        // Gemini doesn't use SSE by default, but we can parse the response
+    override fun parseStreamLine(line: String, model: String): ChatCompletionChunk? {
         return try {
-            val parsed = json.decodeFromString<Map<String, Any>>(line)
-            val candidates = parsed["candidates"] as? List<*> ?: emptyList()
-            val candidate = candidates.firstOrNull() as? Map<String, Any>
-            val content = candidate?.get("content") as? Map<String, Any>
-            val parts = content?.get("parts") as? List<*> ?: emptyList()
-            val text = parts.mapNotNull { (it as Map<String, Any>)["text"] as? String }.joinToString("\n")
-            val finishReason = candidate?.get("finishReason") as? String
+            val parsed = json.parseToJsonElement(line).jsonObject
+            val cand = parsed["candidates"]?.jsonArray?.firstOrNull()?.jsonObject ?: return null
+            val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray ?: JsonArray(emptyList())
+            val text = parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.joinToString("")
+            val finishReason = cand["finishReason"]?.jsonPrimitive?.contentOrNull?.lowercase()
 
             ChatCompletionChunk(
                 id = generateId(),
-                model = config.models.firstOrNull() ?: "gemini-pro",
-                choices = listOf(ChunkChoice(
-                    index = 0,
-                    delta = Delta(content = text, role = "assistant"),
-                    finish_reason = finishReason?.lowercase()
-                ))
+                model = resolveModel(model),
+                choices = listOf(
+                    ChunkChoice(
+                        index = 0,
+                        delta = Delta(content = text, role = "assistant"),
+                        finish_reason = finishReason
+                    )
+                )
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
 
-    override fun parseModelsResponse(response: Any): List<Model> {
-        val jsonString = when (response) {
-            is String -> response
-            else -> json.encodeToString(response)
-        }
-
-        val parsed = json.decodeFromString<Map<String, Any>>(jsonString)
-        val models = parsed["models"] as? List<*> ?: emptyList()
-
-        return models.mapNotNull { model ->
-            val modelMap = model as Map<String, Any>
-            val name = modelMap["name"] as? String ?: return@mapNotNull null
-            val displayName = modelMap["displayName"] as? String ?: name
-            val version = modelMap["version"] as? String
-            val inputTokenLimit = modelMap["inputTokenLimit"] as? Int
-            val outputTokenLimit = modelMap["outputTokenLimit"] as? Int
-
-            // Extract model ID from name (e.g., "models/gemini-1.5-pro" -> "gemini-1.5-pro")
-            val modelId = name.substringAfterLast("/")
-
+    override fun parseModelsResponse(responseBody: String): List<Model> {
+        val parsed = json.parseToJsonElement(responseBody).jsonObject
+        val models = parsed["models"]?.jsonArray ?: return emptyList()
+        return models.mapNotNull { el ->
+            val obj = el.jsonObject
+            val fullName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: fullName
+            val inputLimit = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull
+            val modelId = fullName.substringAfterLast("/")
             Model(
                 id = modelId,
                 name = displayName,
                 owned_by = "google",
-                context_window = inputTokenLimit,
-                context_length = inputTokenLimit,
+                context_window = inputLimit,
+                context_length = inputLimit,
                 available = true
             )
-        }
-    }
-
-    private fun contentToString(content: Any?): String {
-        return when (content) {
-            null -> ""
-            is String -> content
-            is List<*> -> content.mapNotNull { (it as? ContentBlock)?.text }.joinToString("\n")
-            else -> content.toString()
         }
     }
 }

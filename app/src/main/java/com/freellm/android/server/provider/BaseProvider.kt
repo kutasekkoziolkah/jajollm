@@ -1,25 +1,36 @@
 package com.freellm.android.server.provider
 
-import com.freellm.android.data.model.*
-import io.ktor.client.*
-import io.ktor.client.call.*
-import io.ktor.client.plugins.contentnegotiation.*
-import io.ktor.client.plugins.logging.*
-import io.ktor.client.request.*
-import io.ktor.client.statement.*
-import io.ktor.http.*
-import io.ktor.serialization.kotlinx.json.*
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.channels.Channel
+import com.freellm.android.data.db.ProviderType
+import com.freellm.android.data.model.ChatCompletionChunk
+import com.freellm.android.data.model.ChatCompletionRequest
+import com.freellm.android.data.model.ChatCompletionResponse
+import com.freellm.android.data.model.Model
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.headers
+import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.decodeFromString
 import java.time.Instant
 import java.util.UUID
 
 abstract class BaseProvider(
     protected val config: ProviderConfig,
     protected val client: HttpClient,
-    protected val json: Json = Json { ignoreUnknownKeys = true }
+    protected val json: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
 ) : LLMProvider {
 
     override val id: String = config.id
@@ -32,107 +43,101 @@ abstract class BaseProvider(
     override val isEnabled: Boolean = config.enabled
     override val priority: Int = config.priority
 
-    protected val baseUrl: String = config.baseUrl ?: getDefaultBaseUrl()
+    protected val baseUrl: String = (config.baseUrl?.takeIf { it.isNotBlank() } ?: getDefaultBaseUrl()).trimEnd('/')
     protected val apiKey: String = config.apiKey
 
     protected abstract fun getDefaultBaseUrl(): String
-    protected abstract fun buildChatUrl(): String
+    protected abstract fun buildChatUrl(model: String, stream: Boolean = false): String
     protected abstract fun buildModelsUrl(): String
     protected abstract fun buildHeaders(): Map<String, String>
-    protected abstract fun transformRequest(request: ChatCompletionRequest): Any
-    protected abstract fun parseResponse(response: Any): ChatCompletionResponse
-    protected abstract fun parseStreamLine(line: String): ChatCompletionChunk?
-    protected abstract fun parseModelsResponse(response: Any): List<Model>
+    protected abstract fun transformRequestJson(request: ChatCompletionRequest): String
+    protected abstract fun parseResponse(responseBody: String, model: String): ChatCompletionResponse
+    protected abstract fun parseStreamLine(line: String, model: String): ChatCompletionChunk?
+    protected abstract fun parseModelsResponse(responseBody: String): List<Model>
 
     override suspend fun chatCompletion(request: ChatCompletionRequest): ChatCompletionResponse {
-        val transformedRequest = transformRequest(request)
-        val url = buildChatUrl()
-        val headers = buildHeaders()
+        val bodyJson = transformRequestJson(request)
+        val url = buildChatUrl(request.model, stream = false)
+        val hdrs = buildHeaders()
 
         val response = client.post(url) {
-            headers.appendAll(headers)
-            contentType(ContentType.Application.Json)
-            setBody(transformedRequest)
+            headers {
+                hdrs.forEach { (k, v) -> append(k, v) }
+            }
+            setBody(TextContent(bodyJson, ContentType.Application.Json))
         }
 
-        return parseResponse(response.body())
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw ProviderException("HTTP ${response.status.value}: $text")
+        }
+        return parseResponse(text, request.model)
     }
 
-    override fun streamChatCompletion(request: ChatCompletionRequest): Flow<ChatCompletionChunk> = callbackFlow {
-        val transformedRequest = transformRequest(request)
-        val url = buildChatUrl()
-        val headers = buildHeaders()
+    override fun streamChatCompletion(request: ChatCompletionRequest): Flow<ChatCompletionChunk> = flow {
+        val bodyJson = transformRequestJson(request)
+        val url = buildChatUrl(request.model, stream = true)
+        val hdrs = buildHeaders()
 
-        val job = launch {
-            try {
-                client.executeRequest(HttpRequestBuilder().apply {
-                    this.url(url)
-                    this.method = HttpMethod.Post
-                    this.headers.appendAll(headers)
-                    this.contentType(ContentType.Application.Json)
-                    this.setBody(transformedRequest)
-                }).use { response ->
-                    if (response.status.isSuccess()) {
-                        response.bodyAsChannel().consumeEach { packet ->
-                            val text = packet.readText(Charsets.UTF_8)
-                            val lines = text.split("\n")
-                            for (line in lines) {
-                                val trimmed = line.trim()
-                                if (trimmed.startsWith("data:")) {
-                                    val data = trimmed.substring(5).trim()
-                                    if (data == "[DONE]") {
-                                        close()
-                                        return@launch
-                                    }
-                                    try {
-                                        val chunk = parseStreamLine(data)
-                                        chunk?.let { trySend(it) }
-                                    } catch (e: Exception) {
-                                        // Skip malformed chunks
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        val errorBody = response.bodyAsText()
-                        throw ProviderException("HTTP ${response.status.value}: $errorBody")
+        client.preparePost(url) {
+            headers {
+                hdrs.forEach { (k, v) -> append(k, v) }
+            }
+            setBody(TextContent(bodyJson, ContentType.Application.Json))
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                val errorBody = response.bodyAsText()
+                throw ProviderException("HTTP ${response.status.value}: $errorBody")
+            }
+
+            val channel = response.bodyAsChannel()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                val trimmed = line.trim()
+                if (trimmed.startsWith("data:")) {
+                    val data = trimmed.removePrefix("data:").trim()
+                    if (data == "[DONE]") break
+                    if (data.isNotEmpty()) {
+                        val chunk = parseStreamLine(data, request.model)
+                        if (chunk != null) emit(chunk)
                     }
                 }
-            } catch (e: Exception) {
-                close(e)
             }
         }
-
-        awaitClose { job.cancel() }
     }
 
     override suspend fun validateKey(): Boolean {
-        try {
+        return try {
             val url = buildModelsUrl()
-            val headers = buildHeaders()
+            val hdrs = buildHeaders()
             val response = client.get(url) {
-                headers.appendAll(headers)
+                headers {
+                    hdrs.forEach { (k, v) -> append(k, v) }
+                }
             }
-            return response.status.isSuccess()
-        } catch (e: Exception) {
-            return false
+            response.status.isSuccess()
+        } catch (_: Exception) {
+            false
         }
     }
 
     override suspend fun getModels(): List<Model> {
-        try {
+        return try {
             val url = buildModelsUrl()
-            val headers = buildHeaders()
+            val hdrs = buildHeaders()
             val response = client.get(url) {
-                headers.appendAll(headers)
+                headers {
+                    hdrs.forEach { (k, v) -> append(k, v) }
+                }
             }
-            return parseModelsResponse(response.body())
-        } catch (e: Exception) {
-            return emptyList()
+            if (!response.status.isSuccess()) return emptyList()
+            parseModelsResponse(response.bodyAsText())
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
-    protected fun generateId(): String = "chatcmpl-${UUID.randomUUID().toString().replace("-", "").substring(0, 24)}"
+    protected fun generateId(): String = "chatcmpl-${UUID.randomUUID().toString().replace("-", "").take(24)}"
     protected fun currentTimestamp(): Long = Instant.now().epochSecond
 }
 

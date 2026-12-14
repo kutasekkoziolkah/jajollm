@@ -3,129 +3,128 @@ package com.freellm.android.ui.dashboard
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.spacedBy
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freellm.android.R
-import com.freellm.android.service.ProxyForegroundService
+import com.freellm.android.ui.MainViewModel
 import com.freellm.android.ui.common.CopyableText
 import com.freellm.android.ui.common.StatusIndicator
-import dagger.hilt.android.AndroidEntryPoint
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.android.EntryPoints
-import javax.inject.Inject
+import kotlinx.coroutines.delay
 
-@AndroidEntryPoint
 @Composable
 fun DashboardScreen(
-    onNavigateToSettings: () -> Unit
+    viewModel: MainViewModel,
+    onNavigateToSettings: () -> Unit,
+    onNavigateToTestChat: () -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val serviceEntryPoint = EntryPoints.get(context, ProxyForegroundService::class.java)
+    val isRunning by viewModel.isRunning.collectAsStateWithLifecycle()
+    val port by viewModel.port.collectAsStateWithLifecycle()
+    val requestCount by viewModel.requestCount.collectAsStateWithLifecycle()
+    val startTimeMs by viewModel.startTimeMs.collectAsStateWithLifecycle()
+    val activeProviders by viewModel.activeProviders.collectAsStateWithLifecycle()
+    val lastError by viewModel.lastError.collectAsStateWithLifecycle()
 
-    var isRunning by remember { mutableStateOf(serviceEntryPoint.isServerRunning()) }
-    var port by remember { mutableStateOf(serviceEntryPoint.getCurrentPort()) }
-    var requestCount by remember { mutableStateOf(0L) }
-    var uptime by remember { mutableStateOf(0L) }
-    var activeProviders by remember { mutableStateOf<List<String>>(emptyList()) }
-
-    // Observe service state
-    androidx.lifecycle.compose.collectAsStateWithLifecycle(
-        serviceEntryPoint.getActiveProvidersFlow() ?: androidx.coroutines.flow.flowOf(emptyList())
-    ).value?.let { activeProviders = it }
-
-    // Periodic updates
-    androidx.compose.runtime.LaunchedEffect(true) {
-        while (true) {
-            kotlinx.coroutines.delay(2000)
-            isRunning = serviceEntryPoint.isServerRunning()
-            port = serviceEntryPoint.getCurrentPort()
-            requestCount = serviceEntryPoint.getRequestCount()
-            uptime = serviceEntryPoint.getUptime()
+    var uptimeMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(isRunning, startTimeMs) {
+        if (!isRunning || startTimeMs == 0L) {
+            uptimeMs = 0L
+        } else {
+            while (true) {
+                uptimeMs = System.currentTimeMillis() - startTimeMs
+                delay(1000)
+            }
         }
     }
 
-    val uptimeFormatted = formatUptime(uptime)
+    val copiedMsg = stringResource(R.string.copied_to_clipboard)
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Server Status Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
-                containerColor = if (isRunning) 
-                    androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                else 
-                    androidx.compose.material3.MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+                containerColor = if (isRunning)
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                else
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
             )
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        StatusIndicator(
-                            isRunning = isRunning,
-                            text = if (isRunning) stringResource(R.string.server_status_running) else stringResource(R.string.server_status_stopped)
-                        )
-                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(top = 4.dp))
-                        Text(
-                            text = stringResource(R.string.local_endpoint),
-                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        CopyableText(
-                            text = "http://127.0.0.1:$port/v1",
-                            label = ""
-                        )
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.End
+                    StatusIndicator(
+                        isRunning = isRunning,
+                        text = if (isRunning) stringResource(R.string.server_status_running) else stringResource(R.string.server_status_stopped)
+                    )
+                    Button(
+                        onClick = { viewModel.toggleServer() },
+                        colors = if (isRunning)
+                            ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                        else
+                            ButtonDefaults.buttonColors()
                     ) {
-                        Button(
-                            onClick = {
-                                if (isRunning) {
-                                    ProxyForegroundService.stopService(context)
-                                } else {
-                                    ProxyForegroundService.startService(context)
-                                }
-                            },
-                            colors = if (isRunning) 
-                                androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.error)
-                            else 
-                                androidx.compose.material3.ButtonDefaults.buttonColors()
-                        ) {
-                            Text(text = if (isRunning) stringResource(R.string.stop_server) else stringResource(R.string.start_server))
-                        }
+                        Text(text = if (isRunning) stringResource(R.string.stop_server) else stringResource(R.string.start_server))
                     }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                CopyableText(
+                    text = "http://127.0.0.1:$port/v1",
+                    label = stringResource(R.string.local_endpoint),
+                    onCopied = { onShowMessage(copiedMsg) }
+                )
+                if (!lastError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Błąd: $lastError",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
             }
         }
 
-        // Stats Grid
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -133,74 +132,74 @@ fun DashboardScreen(
             StatCard(
                 title = stringResource(R.string.request_count),
                 value = requestCount.toString(),
-                icon = androidx.compose.material3.icons.filled.Analytics
+                icon = Icons.Default.Analytics,
+                modifier = Modifier.weight(1f)
             )
             StatCard(
                 title = stringResource(R.string.uptime),
-                value = uptimeFormatted,
-                icon = androidx.compose.material3.icons.filled.AccessTime
+                value = formatUptime(uptimeMs),
+                icon = Icons.Default.AccessTime,
+                modifier = Modifier.weight(1f)
             )
             StatCard(
                 title = stringResource(R.string.active_providers),
                 value = activeProviders.size.toString(),
-                icon = androidx.compose.material3.icons.filled.CloudQueue
+                icon = Icons.Default.CloudQueue,
+                modifier = Modifier.weight(1f)
             )
         }
 
-        // Active Providers
-        if (activeProviders.isNotEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(text = stringResource(R.string.active_providers), style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
-                    Divider(modifier = Modifier.padding(vertical = 8.dp))
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = stringResource(R.string.active_providers),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                if (activeProviders.isEmpty()) {
+                    Text(
+                        text = "Brak aktywnych dostawców. Przejdź do Ustawień, aby dodać klucze API, i uruchom serwer.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         activeProviders.forEach { provider ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(text = provider, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
-                                androidx.compose.material3.Icon(
-                                    imageVector = androidx.compose.material3.icons.filled.CheckCircle,
+                                Text(text = provider, style = MaterialTheme.typography.bodyMedium)
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Active",
-                                    tint = Color.Green
+                                    tint = Color(0xFF4CAF50)
                                 )
                             }
                         }
                     }
                 }
             }
-        } else {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
-                    Text(
-                        text = "Brak skonfigurowanych dostawców. Przejdź do Ustawień, aby dodać klucze API.",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.TextAlign.Center
-                    )
-                }
-            }
         }
 
-        // Quick Actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            androidx.compose.material3.OutlinedButton(
+            OutlinedButton(
                 onClick = onNavigateToSettings,
-                modifier = Modifier.weight(1f).fillMaxWidth()
+                modifier = Modifier.weight(1f)
             ) {
-                Text(text = "Ustawienia")
+                Text(text = stringResource(R.string.settings_title))
             }
-            androidx.compose.material3.OutlinedButton(
-                onClick = { /* Navigate to test chat */ },
-                modifier = Modifier.weight(1f).fillMaxWidth()
+            OutlinedButton(
+                onClick = onNavigateToTestChat,
+                modifier = Modifier.weight(1f)
             ) {
-                Text(text = "Test Chat")
+                Text(text = stringResource(R.string.test_chat_title))
             }
         }
     }
@@ -210,20 +209,28 @@ fun DashboardScreen(
 fun StatCard(
     title: String,
     value: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector
+    icon: ImageVector,
+    modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = Modifier.weight(1f).fillMaxWidth(),
+        modifier = modifier,
         colors = CardDefaults.cardColors()
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            androidx.compose.material3.Icon(imageVector = icon, contentDescription = "", tint = androidx.compose.material3.MaterialTheme.colorScheme.primary)
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(top = 8.dp))
-            Text(text = value, style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
-            Text(text = title, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(text = value, style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }

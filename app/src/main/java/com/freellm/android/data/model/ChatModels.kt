@@ -1,21 +1,48 @@
 package com.freellm.android.data.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 data class ChatMessage(
     val role: String,
-    val content: Any?, // Can be String or List<ContentBlock>
+    val content: JsonElement? = null,
     val name: String? = null,
     val tool_calls: List<ToolCall>? = null,
     val tool_call_id: String? = null,
     val reasoning_content: String? = null,
     val partial: Boolean? = null
-)
+) {
+    fun contentAsText(): String {
+        val el = content ?: return ""
+        return when {
+            el is JsonPrimitive -> el.contentOrNull ?: ""
+            else -> try {
+                el.jsonArray.mapNotNull { item ->
+                    item.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+                }.joinToString("\n")
+            } catch (_: Exception) {
+                el.toString()
+            }
+        }
+    }
+
+    companion object {
+        fun text(role: String, text: String): ChatMessage =
+            ChatMessage(role = role, content = JsonPrimitive(text))
+    }
+}
 
 @Serializable
 data class ContentBlock(
-    val type: String, // "text", "image_url", etc.
+    val type: String,
     val text: String? = null,
     val image_url: ImageUrl? = null
 )
@@ -36,7 +63,7 @@ data class ToolCall(
 @Serializable
 data class FunctionCall(
     val name: String,
-    val arguments: String // JSON string
+    val arguments: String
 )
 
 @Serializable
@@ -47,14 +74,14 @@ data class ChatCompletionRequest(
     val top_p: Float? = null,
     val n: Int? = null,
     val stream: Boolean? = null,
-    val stop: Any? = null, // String or List<String>
+    val stop: JsonElement? = null,
     val max_tokens: Int? = null,
     val presence_penalty: Float? = null,
     val frequency_penalty: Float? = null,
     val logit_bias: Map<String, Float>? = null,
     val user: String? = null,
     val tools: List<Tool>? = null,
-    val tool_choice: Any? = null, // String or ToolChoice
+    val tool_choice: JsonElement? = null,
     val parallel_tool_calls: Boolean? = null,
     val stream_options: StreamOptions? = null,
     val response_format: ResponseFormat? = null,
@@ -71,12 +98,12 @@ data class Tool(
 data class FunctionDefinition(
     val name: String,
     val description: String? = null,
-    val parameters: Map<String, Any> // JSON Schema
+    val parameters: JsonObject? = null
 )
 
 @Serializable
 data class ToolChoice(
-    val type: String, // "none", "auto", "required", "function"
+    val type: String,
     val function: FunctionReference? = null
 )
 
@@ -92,21 +119,21 @@ data class StreamOptions(
 
 @Serializable
 data class ResponseFormat(
-    val type: String, // "text", "json_object", "json_schema"
+    val type: String,
     val json_schema: JsonSchema? = null
 )
 
 @Serializable
 data class JsonSchema(
     val name: String,
-    val schema: Map<String, Any>,
+    val schema: JsonObject,
     val strict: Boolean? = null
 )
 
 @Serializable
 data class ChatCompletionResponse(
     val id: String,
-    val object: String = "chat.completion",
+    @SerialName("object") val obj: String = "chat.completion",
     val created: Long = System.currentTimeMillis() / 1000,
     val model: String,
     val choices: List<Choice>,
@@ -119,7 +146,7 @@ data class Choice(
     val index: Int,
     val message: ChatMessage,
     val finish_reason: String? = null,
-    val logprobs: Any? = null
+    val logprobs: JsonElement? = null
 )
 
 @Serializable
@@ -141,11 +168,10 @@ data class CompletionTokensDetails(
     val reasoning_tokens: Int? = null
 )
 
-// Streaming
 @Serializable
 data class ChatCompletionChunk(
     val id: String,
-    val object: String = "chat.completion.chunk",
+    @SerialName("object") val obj: String = "chat.completion.chunk",
     val created: Long = System.currentTimeMillis() / 1000,
     val model: String,
     val choices: List<ChunkChoice>,
@@ -157,7 +183,7 @@ data class ChunkChoice(
     val index: Int,
     val delta: Delta,
     val finish_reason: String? = null,
-    val logprobs: Any? = null
+    val logprobs: JsonElement? = null
 )
 
 @Serializable
@@ -182,17 +208,16 @@ data class FunctionCallDelta(
     val arguments: String? = null
 )
 
-// Models endpoint
 @Serializable
 data class ModelList(
-    val object: String = "list",
+    @SerialName("object") val obj: String = "list",
     val data: List<Model>
 )
 
 @Serializable
 data class Model(
     val id: String,
-    val object: String = "model",
+    @SerialName("object") val obj: String = "model",
     val created: Long = System.currentTimeMillis() / 1000,
     val owned_by: String = "freellm",
     val name: String? = null,
@@ -205,7 +230,6 @@ data class Model(
     val supported_parameters: List<String>? = null
 )
 
-// Error response
 @Serializable
 data class ErrorResponse(
     val error: ErrorDetail
@@ -219,17 +243,15 @@ data class ErrorDetail(
     val param: String? = null
 )
 
-// Health check
 @Serializable
 data class HealthResponse(
     val status: String = "ok",
     val timestamp: String = java.time.Instant.now().toString()
 )
 
-// Usage
 @Serializable
 data class UsageResponse(
-    val object: String = "usage",
+    @SerialName("object") val obj: String = "usage",
     val month: String,
     val resetsAt: String,
     val requests: Long,

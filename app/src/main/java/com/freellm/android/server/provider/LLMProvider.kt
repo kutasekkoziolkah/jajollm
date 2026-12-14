@@ -1,6 +1,10 @@
 package com.freellm.android.server.provider
 
-import com.freellm.android.data.model.*
+import com.freellm.android.data.db.ProviderType
+import com.freellm.android.data.model.ChatCompletionChunk
+import com.freellm.android.data.model.ChatCompletionRequest
+import com.freellm.android.data.model.ChatCompletionResponse
+import com.freellm.android.data.model.Model
 import kotlinx.coroutines.flow.Flow
 
 interface LLMProvider {
@@ -15,17 +19,9 @@ interface LLMProvider {
     val priority: Int
 
     suspend fun chatCompletion(request: ChatCompletionRequest): ChatCompletionResponse
-    suspend fun streamChatCompletion(request: ChatCompletionRequest): Flow<ChatCompletionChunk>
+    fun streamChatCompletion(request: ChatCompletionRequest): Flow<ChatCompletionChunk>
     suspend fun validateKey(): Boolean
     suspend fun getModels(): List<Model>
-}
-
-enum class ProviderType {
-    OPENAI,
-    GOOGLE,
-    ANTHROPIC,
-    CUSTOM,
-    OPENAI_COMPATIBLE
 }
 
 data class ProviderConfig(

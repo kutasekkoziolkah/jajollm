@@ -139,7 +139,7 @@ class Router(
         // Keep recent attempts (last 100)
         val attempts = recentAttempts[attempt.providerId] ?: mutableListOf()
         attempts.add(0, attempt)
-        if (attempts.size > 100) attempts.removeLast()
+        if (attempts.size > 100) attempts.removeAt(attempts.lastIndex)
     }
 
     fun getStats(providerId: String): ProviderStats? = providerStats[providerId]

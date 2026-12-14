@@ -1,13 +1,12 @@
 package com.freellm.android.server.provider
 
-import com.freellm.android.data.model.*
-import io.ktor.client.*
-import io.ktor.client.plugins.contentnegotiation.*
-import io.ktor.client.plugins.logging.*
-import io.ktor.http.*
-import io.ktor.serialization.kotlinx.json.*
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.decodeFromString
+import com.freellm.android.data.model.ChatCompletionChunk
+import com.freellm.android.data.model.ChatCompletionRequest
+import com.freellm.android.data.model.ChatCompletionResponse
+import com.freellm.android.data.model.Model
+import com.freellm.android.data.model.ModelList
+import io.ktor.client.HttpClient
+import kotlinx.serialization.encodeToString
 
 class OpenAICompatibleProvider(
     config: ProviderConfig,
@@ -16,46 +15,42 @@ class OpenAICompatibleProvider(
 
     override fun getDefaultBaseUrl(): String = "https://api.openai.com/v1"
 
-    override fun buildChatUrl(): String = "$baseUrl/chat/completions"
+    override fun buildChatUrl(model: String, stream: Boolean): String = "$baseUrl/chat/completions"
 
     override fun buildModelsUrl(): String = "$baseUrl/models"
 
-    override fun buildHeaders(): Map<String, String> {
-        return mapOf(
-            "Authorization" to "Bearer $apiKey",
-            "Content-Type" to "application/json"
-        )
-    }
-
-    override fun transformRequest(request: ChatCompletionRequest): Any {
-        return request
-    }
-
-    override fun parseResponse(response: Any): ChatCompletionResponse {
-        val jsonString = when (response) {
-            is String -> response
-            else -> json.encodeToString(response)
+    override fun buildHeaders(): Map<String, String> = buildMap {
+        if (apiKey.isNotBlank()) {
+            put("Authorization", "Bearer $apiKey")
         }
-        return json.decodeFromString<ChatCompletionResponse>(jsonString)
     }
 
-    override fun parseStreamLine(line: String): ChatCompletionChunk? {
+    override fun transformRequestJson(request: ChatCompletionRequest): String {
+        val targetModel = if (request.model == "auto" && config.models.isNotEmpty()) {
+            config.models.first()
+        } else {
+            request.model
+        }
+        return json.encodeToString(request.copy(model = targetModel))
+    }
+
+    override fun parseResponse(responseBody: String, model: String): ChatCompletionResponse {
+        return json.decodeFromString<ChatCompletionResponse>(responseBody)
+    }
+
+    override fun parseStreamLine(line: String, model: String): ChatCompletionChunk? {
         return try {
             json.decodeFromString<ChatCompletionChunk>(line)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
 
-    override fun parseModelsResponse(response: Any): List<Model> {
-        val jsonString = when (response) {
-            is String -> response
-            else -> json.encodeToString(response)
-        }
-        val modelList = json.decodeFromString<ModelList>(jsonString)
+    override fun parseModelsResponse(responseBody: String): List<Model> {
+        val modelList = json.decodeFromString<ModelList>(responseBody)
         return modelList.data.map { model ->
             model.copy(
-                ownedBy = name.toLowerCase(),
+                owned_by = name.lowercase(),
                 available = true
             )
         }

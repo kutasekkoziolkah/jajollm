@@ -2,7 +2,13 @@ package com.freellm.android.data.db
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 @Entity(tableName = "providers")
 @Serializable
@@ -12,7 +18,7 @@ data class ProviderEntity(
     val type: ProviderType,
     val apiKey: String,
     val baseUrl: String? = null,
-    val models: String = "", // Comma-separated model IDs
+    val models: String = "",
     val enabled: Boolean = true,
     val priority: Int = 0,
     val rpmLimit: Int? = null,
@@ -26,7 +32,8 @@ data class ProviderEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-enum class ProviderType(@Serializable(with = ProviderTypeSerializer::class) value: String) {
+@Serializable(with = ProviderTypeSerializer::class)
+enum class ProviderType(val value: String) {
     OPENAI("openai"),
     GOOGLE("google"),
     ANTHROPIC("anthropic"),
@@ -34,18 +41,20 @@ enum class ProviderType(@Serializable(with = ProviderTypeSerializer::class) valu
     OPENAI_COMPATIBLE("openai_compatible");
 
     companion object {
-        fun fromString(value: String): ProviderType = values().firstOrNull { it.value == value } ?: CUSTOM
+        fun fromString(value: String): ProviderType =
+            entries.firstOrNull { it.value.equals(value, ignoreCase = true) } ?: CUSTOM
     }
 }
 
-class ProviderTypeSerializer : kotlinx.serialization.KSerializer<ProviderType> {
-    override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor("ProviderType", kotlinx.serialization.descriptors.PrimitiveKind.STRING)
+object ProviderTypeSerializer : KSerializer<ProviderType> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("ProviderType", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: kotlinx.serialization.Encoding, value: ProviderType) {
+    override fun serialize(encoder: Encoder, value: ProviderType) {
         encoder.encodeString(value.value)
     }
 
-    override fun deserialize(decoder: kotlinx.serialization.Decoding): ProviderType {
+    override fun deserialize(decoder: Decoder): ProviderType {
         return ProviderType.fromString(decoder.decodeString())
     }
 }

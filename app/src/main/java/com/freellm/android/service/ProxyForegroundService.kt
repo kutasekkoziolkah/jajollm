@@ -1,37 +1,37 @@
 package com.freellm.android.service
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
-import com.freellm.android.FreeLLMApplication
+import androidx.lifecycle.lifecycleScope
 import com.freellm.android.R
-import com.freellm.android.data.db.AppDatabase
-import com.freellm.android.data.db.ProviderEntity
-import com.freellm.android.data.model.ChatModelsKt
+import com.freellm.android.data.db.RequestLogEntity
 import com.freellm.android.data.repository.ProviderRepository
-import com.freellm.android.server.provider.*
+import com.freellm.android.server.provider.ProviderFactory
 import com.freellm.android.server.route.ProxyServer
 import com.freellm.android.server.routing.Router
 import com.freellm.android.server.routing.RoutingStrategy
 import com.freellm.android.ui.MainActivity
 import dagger.hilt.android.AndroidEntryPoint
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.install
+import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
-import io.ktor.server.netty.freePort
-import kotlinx.coroutines.CoroutineScope
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.cors.routing.CORS
+import io.ktor.server.routing.routing
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collect
-import java.security.MessageDigest
+import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -43,36 +43,28 @@ class ProxyForegroundService : LifecycleService() {
     lateinit var providerRepository: ProviderRepository
 
     @Inject
-    lateinit var database: AppDatabase
+    lateinit var serverManager: ProxyServerManager
 
-    private val serverJob = AtomicReference<Job?>(null)
-    private val serverInstance = AtomicReference<io.ktor.server.application.ApplicationEngine?>(null)
+    private val serverInstance = AtomicReference<ApplicationEngine?>(null)
     private val isRunning = AtomicBoolean(false)
-    private val currentPort = AtomicReference<Int>(8080)
-    private val providersRef = AtomicReference<List<ProviderEntity>>(emptyList())
-    private val unifiedApiKeyHashRef = AtomicReference<String?>(null)
-    private val routingStrategyRef = AtomicReference<RoutingStrategy>(RoutingStrategy.BALANCED)
-    private val requestLoggerRef = AtomicReference<(ProxyServer.RequestLogEntry) -> Unit>({ })
-    private val activeProvidersFlow = AtomicReference<kotlinx.coroutines.flow.StateFlow<List<String>>?>(null)
-    private val requestCountRef = AtomicReference<() -> Long>({ 0L })
-    private val uptimeRef = AtomicReference<() -> Long>({ 0L })
 
-    private val notificationManager by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
+    private val notificationManager by lazy {
+        getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
     private val notificationId = 1001
     private val channelId = "freellm_proxy_channel"
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        loadConfiguration()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: "START"
-        when (action) {
-            "START" -> startServer()
-            "STOP" -> stopServer()
-            "RELOAD" -> reloadConfiguration()
+        super.onStartCommand(intent, flags, startId)
+        when (intent?.action ?: ACTION_START) {
+            ACTION_START -> startServer()
+            ACTION_STOP -> stopServer()
+            ACTION_RELOAD -> reloadConfiguration()
         }
         return START_STICKY
     }
@@ -91,156 +83,149 @@ class ProxyForegroundService : LifecycleService() {
         }
     }
 
-    private fun loadConfiguration() {
-        CoroutineScope(Dispatchers.IO).launch {
-            val port = providerRepository.getServerPort()
-            currentPort.set(port)
-
-            val providers = providerRepository.getEnabledProvidersList()
-            providersRef.set(providers)
-
-            val apiKeyHash = providerRepository.getUnifiedApiKeyHash()
-            unifiedApiKeyHashRef.set(apiKeyHash)
-
-            val strategyStr = providerRepository.getRoutingStrategy()
-            routingStrategyRef.set(RoutingStrategy.valueOf(strategyStr.uppercase()))
-        }
-    }
-
     private fun startServer() {
         if (isRunning.getAndSet(true)) return
 
-        CoroutineScope(Dispatchers.IO).launch {
-            val providers = providersRef.get()
-            val port = currentPort.get()
-            val apiKeyHash = unifiedApiKeyHashRef.get()
-            val strategy = routingStrategyRef.get()
+        // Promote to foreground immediately on startForegroundService
+        val initialPort = serverManager.port.value
+        startForegroundWithNotification(initialPort)
 
-            val llmProviders = providers.map { ProviderFactory.createProvider(it) }
-            val router = Router(llmProviders, strategy)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val port = providerRepository.getServerPort()
+                val providers = providerRepository.getEnabledProvidersList()
+                val apiKeyHash = providerRepository.getUnifiedApiKeyHash()
+                val strategyStr = providerRepository.getRoutingStrategy()
+                val strategy = runCatching { RoutingStrategy.valueOf(strategyStr.uppercase()) }
+                    .getOrDefault(RoutingStrategy.BALANCED)
 
-            val requestLogger: (ProxyServer.RequestLogEntry) -> Unit = { entry ->
-                // Log to database
-                CoroutineScope(Dispatchers.IO).launch {
-                    providerRepository.logRequest(
-                        com.freellm.android.data.db.RequestLogEntity(
-                            method = entry.method,
-                            path = entry.path,
-                            statusCode = entry.statusCode,
-                            providerId = entry.providerId,
-                            providerName = entry.providerName,
-                            model = entry.model,
-                            requestTokens = entry.requestTokens,
-                            responseTokens = entry.responseTokens,
-                            latencyMs = entry.latencyMs,
-                            errorMessage = entry.errorMessage,
-                            isStreaming = entry.isStreaming
+                val llmProviders = providers.map { ProviderFactory.createProvider(it) }
+                val router = Router(llmProviders, strategy)
+
+                serverManager.setActiveProviders(llmProviders.map { it.name })
+
+                val proxyServer = ProxyServer(llmProviders, router, apiKeyHash) { entry ->
+                    serverManager.incrementRequestCount()
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        providerRepository.logRequest(
+                            RequestLogEntity(
+                                method = entry.method,
+                                path = entry.path,
+                                statusCode = entry.statusCode,
+                                providerId = entry.providerId,
+                                providerName = entry.providerName,
+                                model = entry.model,
+                                requestTokens = entry.requestTokens,
+                                responseTokens = entry.responseTokens,
+                                latencyMs = entry.latencyMs,
+                                errorMessage = entry.errorMessage,
+                                isStreaming = entry.isStreaming
+                            )
                         )
-                    )
+                    }
                 }
-                // Update UI via callback
-                requestLoggerRef.get()(entry)
+
+                val engine = embeddedServer(Netty, port = port, host = "127.0.0.1") {
+                    install(ContentNegotiation) {
+                        json(Json {
+                            ignoreUnknownKeys = true
+                            encodeDefaults = true
+                            explicitNulls = false
+                        })
+                    }
+                    install(CORS) {
+                        anyHost()
+                        allowMethod(HttpMethod.Options)
+                        allowMethod(HttpMethod.Get)
+                        allowMethod(HttpMethod.Post)
+                        allowMethod(HttpMethod.Put)
+                        allowMethod(HttpMethod.Delete)
+                        allowHeader(HttpHeaders.Authorization)
+                        allowHeader(HttpHeaders.ContentType)
+                        allowHeader("X-Request-ID")
+                        allowHeader("x-api-key")
+                    }
+                    routing {
+                        proxyServer.configureRouting(this)
+                    }
+                }.apply { start(wait = false) }
+
+                serverInstance.set(engine)
+                serverManager.setRunning(true, port)
+                startForegroundWithNotification(port)
+            } catch (e: Exception) {
+                isRunning.set(false)
+                serverManager.setError(e.message ?: "Failed to start server")
+                serverManager.setRunning(false, serverManager.port.value)
+                stopSelf()
             }
-
-            val proxyServer = ProxyServer(llmProviders, router, apiKeyHash, requestLogger)
-
-            activeProvidersFlow.set(proxyServer.activeProvidersFlow)
-            requestCountRef.set({ proxyServer.getRequestCount() })
-            uptimeRef.set({ proxyServer.getUptime() })
-
-            val engine = embeddedServer(Netty, port = port, host = "127.0.0.1") {
-                install(io.ktor.server.contentnegotiation.ContentNegotiation) {
-                    io.ktor.serialization.kotlinx.json.json()
-                }
-                install(io.ktor.server.call.logging.CallLogging)
-                routing {
-                    proxyServer.createRouting()
-                }
-            }.apply { start(wait = false) }
-
-            serverInstance.set(engine)
-            serverJob.set(kotlinx.coroutines.Job(engine.job))
-
-            // Update notification
-            updateNotification(port, true)
-
-            // Broadcast status change
-            sendBroadcast(Intent("com.freellm.android.SERVER_STATUS_CHANGED").apply {
-                putExtra("running", true)
-                putExtra("port", port)
-            })
         }
     }
 
     private fun stopServer() {
-        if (!isRunning.getAndSet(false)) return
-
-        serverJob.get()?.cancel()
-        serverInstance.get()?.close()
-        serverJob.set(null)
-        serverInstance.set(null)
-
-        updateNotification(currentPort.get(), false)
-
-        sendBroadcast(Intent("com.freellm.android.SERVER_STATUS_CHANGED").apply {
-            putExtra("running", false)
-            putExtra("port", currentPort.get())
-        })
+        isRunning.set(false)
+        val engine = serverInstance.getAndSet(null)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { engine?.stop(500, 1500) }
+        }
+        serverManager.setRunning(false, serverManager.port.value)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun reloadConfiguration() {
-        loadConfiguration()
         if (isRunning.get()) {
-            stopServer()
-            startServer()
+            val engine = serverInstance.getAndSet(null)
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { engine?.stop(500, 1500) }
+                isRunning.set(false)
+                startServer()
+            }
         }
     }
 
-    private fun updateNotification(port: Int, running: Boolean) {
+    private fun startForegroundWithNotification(port: Int) {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pendingIntent = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
 
-        val stopIntent = Intent(this, ProxyForegroundService::class.java).apply { action = "STOP" }
-        val stopPendingIntent = PendingIntent.getService(this, 0, stopIntent, PendingIntent.FLAG_IMMUTABLE)
+        val stopIntent = Intent(this, ProxyForegroundService::class.java).apply { action = ACTION_STOP }
+        val stopPendingIntent = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE)
 
         val notification = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(getString(R.string.notification_text, port))
             .setContentIntent(pendingIntent)
-            .setOngoing(running)
+            .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(R.drawable.ic_stop, getString(R.string.notification_stop), stopPendingIntent)
             .build()
 
-        if (running) {
-            startForeground(notificationId, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
-            stopForeground(true)
-            notificationManager.notify(notificationId, notification)
+            startForeground(notificationId, notification)
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
     override fun onDestroy() {
-        stopServer()
+        isRunning.set(false)
+        val engine = serverInstance.getAndSet(null)
+        runCatching { engine?.stop(200, 500) }
+        serverManager.setRunning(false, serverManager.port.value)
         super.onDestroy()
     }
 
-    // Getters for UI
-    fun getCurrentPort(): Int = currentPort.get()
-    fun isServerRunning(): Boolean = isRunning.get()
-    fun getActiveProvidersFlow() = activeProvidersFlow.get()
-    fun getRequestCount() = requestCountRef.get()()
-    fun getUptime() = uptimeRef.get()()
-
     companion object {
+        const val ACTION_START = "START"
+        const val ACTION_STOP = "STOP"
+        const val ACTION_RELOAD = "RELOAD"
+
         fun startService(context: Context) {
-            val intent = Intent(context, ProxyForegroundService::class.java).apply { action = "START" }
+            val intent = Intent(context, ProxyForegroundService::class.java).apply { action = ACTION_START }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -249,12 +234,12 @@ class ProxyForegroundService : LifecycleService() {
         }
 
         fun stopService(context: Context) {
-            val intent = Intent(context, ProxyForegroundService::class.java).apply { action = "STOP" }
+            val intent = Intent(context, ProxyForegroundService::class.java).apply { action = ACTION_STOP }
             context.startService(intent)
         }
 
         fun reloadService(context: Context) {
-            val intent = Intent(context, ProxyForegroundService::class.java).apply { action = "RELOAD" }
+            val intent = Intent(context, ProxyForegroundService::class.java).apply { action = ACTION_RELOAD }
             context.startService(intent)
         }
     }
